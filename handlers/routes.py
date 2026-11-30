@@ -1315,7 +1315,7 @@ async def cb_kazik_usd(callback: CallbackQuery):
         return
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Play2x", url="https://p2x.im")],
+        [InlineKeyboardButton(text="Play2x", url="https://p2x.im/nYXQQ")],
         [InlineKeyboardButton(text="Polygon", callback_data="kazik_polygon")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="prof_kaziki")]
     ])
@@ -1330,10 +1330,10 @@ async def cb_kazik_rub(callback: CallbackQuery):
         return
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="MONEY-X", url="https://money-x.direct")],
-        [InlineKeyboardButton(text="Play2x", url="https://p2x.im")],
-        [InlineKeyboardButton(text="Trix", url="https://trixref.live")],
-        [InlineKeyboardButton(text="Wilder", url="https://wilder.black")],
+        [InlineKeyboardButton(text="MONEY-X", url="https://money-x.direct/r/klebo01xbi")],
+        [InlineKeyboardButton(text="Play2x", url="https://p2x.im/nYXQQ")],
+        [InlineKeyboardButton(text="Trix", url="https://trixref.live/?ref=b058ba1d800e117c398055a1bb513ad8&referral=public")],
+        [InlineKeyboardButton(text="Wilder", url="https://wilder.black/czXAZy")],
         [InlineKeyboardButton(text="Polygon", callback_data="kazik_polygon")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="prof_kaziki")]
     ])
