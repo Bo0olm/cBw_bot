@@ -6,11 +6,9 @@ import secrets
 
 DB_NAME = os.getenv("DB_PATH", "bot_database.db")
 
-# Перенос существующей базы из репозитория на постоянный диск Railway (/data), если она пустая или отсутствует
-if DB_NAME != "bot_database.db" and os.path.exists("bot_database.db"):
-    if not os.path.exists(DB_NAME) or os.path.getsize(DB_NAME) < 20000:
-        os.makedirs(os.path.dirname(DB_NAME), exist_ok=True)
-        shutil.copy2("bot_database.db", DB_NAME)
+if DB_NAME != "bot_database.db":
+    os.makedirs(os.path.dirname(DB_NAME), exist_ok=True)
+
 
 
 async def init_db():
