@@ -81,7 +81,7 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
 
         matched = False
 
-        # 1. Проверка оплаты за вход (1.01 - 20.99$) -> засчитывается в общак и задает % доли!
+        # 1. Проверка оплаты за вход -> засчитывается в общак и рассчитывается % доли
         for user in pending_users:
             expected_price = round(user["custom_price"], 2)
             if amount == expected_price and tx_timestamp_sec >= (user["payment_created_at"] - 60):
@@ -126,7 +126,7 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
                     chat_id=user["user_id"],
                     text=(
                         f"✅ Заявка <code>#{req_id or 'ВХОД'}</code>: оплата <b>{amount} USDT</b> подтверждена и засчитана в общак этого месяца!\n"
-                        f"📊 Твоя доля в клубе: <b>{share_pct}%</b>.\n\n"
+                        f"📊 Твоя стартовая доля в клубе: <b>{share_pct}%</b>.\n\n"
                         "Как тебя представить ?\n"
                         "(Введи никнейм, по которому будут к тебе обращаться.\n"
                         "Без стикеров и до 16 символов)"
@@ -140,7 +140,6 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
 
         if not (MIN_OBSHAK_DEPOSIT <= amount <= MAX_OBSHAK_DEPOSIT):
             continue
-
         # 2. Пополнение общака по привязанному кошельку
         sender_user = await get_user_by_wallet(from_address) if from_address else None
         if sender_user:
@@ -165,7 +164,7 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
                     chat_id=sender_user["user_id"],
                     text=(
                         f"✅ Пополнение общака{header_req} на <b>{amount} USDT</b> засчитано!\n"
-                        f"Всего внесено в этом месяце: <b>{total_paid} / {MIN_MONTHLY_OBSHAK} USDT</b> (твоя доля: <b>{new_pct}%</b>)."
+                        f"Всего внесено в этом месяце: <b>{total_paid} / {MIN_MONTHLY_OBSHAK} USDT</b> (доля: <b>{new_pct}%</b>)."
                     )
                 )
             except Exception:
@@ -203,7 +202,7 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
                         chat_id=m["user_id"],
                         text=(
                             f"✅ Пополнение общака{header_req} на <b>{amount} USDT</b> засчитано!\n"
-                            f"Всего внесено в этом месяце: <b>{total_paid} / {MIN_MONTHLY_OBSHAK} USDT</b> (твоя доля: <b>{new_pct}%</b>)."
+                            f"Всего внесено в этом месяце: <b>{total_paid} / {MIN_MONTHLY_OBSHAK} USDT</b> (доля: <b>{new_pct}%</b>)."
                         )
                     )
                 except Exception:
@@ -215,7 +214,6 @@ async def check_obshak_deadlines(bot: Bot):
     """Проверяет дедлайн взноса 20$, рассылает напоминания и предлагает выбор после дедлайна."""
     from handlers.routes import is_admin
 
-    # Часовой пояс UTC+5 (Екатеринбург)
     tz = datetime.timezone(datetime.timedelta(hours=5))
     now = datetime.datetime.now(tz)
     today_str = now.date().isoformat()
@@ -227,7 +225,7 @@ async def check_obshak_deadlines(bot: Bot):
     cycle_key = f"{now.strftime('%Y-%m')}_d{deadline_day}"
     last_reset_cycle = await get_setting("last_obshak_reset_ym", "")
 
-    # 1. Наступил день ПОСЛЕ дедлайна (например, 26-е число при дедлайне 25-го)
+    # 1. Наступил день ПОСЛЕ дедлайна (например, 26-е число)
     if now.day > deadline_day and last_reset_cycle != cycle_key:
         for m in members:
             uid = m["user_id"]
@@ -272,7 +270,6 @@ async def check_obshak_deadlines(bot: Bot):
                 except Exception:
                     pass
 
-        # Обнуляем счетчики взносов на новый цикл сразу после дедлайна
         await reset_all_monthly_obshak()
         await set_setting("last_obshak_reset_ym", cycle_key)
         logging.info(f"Цикл {cycle_key} закрыт: счетчики обнулены, запросы отправлены.")
@@ -299,19 +296,11 @@ async def check_obshak_deadlines(bot: Bot):
             kb = InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="💳 Пополнить общак", callback_data="prof_obshak")]
             ])
-            if days_left == 3:
-                rem_text = (
-                    f"⏳ <b>Напоминание о дедлайне ({deadline_day}-е число)!</b>\n"
-                    f"До закрытия месяца осталось <b>3 дня</b>.\n"
-                    f"Внесено: <b>{paid} / {MIN_MONTHLY_OBSHAK} USDT</b> (текущая доля: <b>{cur_pct}%</b>).\n"
-                    f"Для полной доли (100%) осталось докинуть <b>{remaining} USDT</b>."
-                )
-            else:
-                rem_text = (
-                    f"🚨 <b>Сегодня последний день пополнения общака ({deadline_day}-е число)!</b>\n"
-                    f"Внесено: <b>{paid} / {MIN_MONTHLY_OBSHAK} USDT</b> (текущая доля: <b>{cur_pct}%</b>).\n"
-                    f"Для полной доли (100%) осталось докинуть <b>{remaining} USDT</b>."
-                )
+            rem_text = (
+                f"⏳ <b>Напоминание о дедлайне ({deadline_day}-е число)!</b>\n"
+                f"Внесено: <b>{paid} / {MIN_MONTHLY_OBSHAK} USDT</b> (текущая доля: <b>{cur_pct}%</b>).\n"
+                f"Чтобы получить <b>100% доли</b>, осталось докинуть <b>{remaining} USDT</b>."
+            )
             try:
                 await bot.send_message(chat_id=uid, text=rem_text, reply_markup=kb)
             except Exception:

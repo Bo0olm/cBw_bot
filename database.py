@@ -6,10 +6,11 @@ import secrets
 
 DB_NAME = os.getenv("DB_PATH", "bot_database.db")
 
-# Автоматический перенос существующей базы из репозитория на постоянный диск Railway (/data)
-if DB_NAME != "bot_database.db" and not os.path.exists(DB_NAME) and os.path.exists("bot_database.db"):
-    os.makedirs(os.path.dirname(DB_NAME), exist_ok=True)
-    shutil.copy2("bot_database.db", DB_NAME)
+# Перенос существующей базы из репозитория на постоянный диск Railway (/data), если она пустая или отсутствует
+if DB_NAME != "bot_database.db" and os.path.exists("bot_database.db"):
+    if not os.path.exists(DB_NAME) or os.path.getsize(DB_NAME) < 20000:
+        os.makedirs(os.path.dirname(DB_NAME), exist_ok=True)
+        shutil.copy2("bot_database.db", DB_NAME)
 
 
 async def init_db():
@@ -59,13 +60,6 @@ async def init_db():
         await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_ref_code ON users(ref_code)")
 
         await db.execute("""
-            CREATE TABLE IF NOT EXISTS former_members (
-                user_id INTEGER PRIMARY KEY,
-                left_at INTEGER
-            )
-        """)
-
-        await db.execute("""
             CREATE TABLE IF NOT EXISTS used_txs (
                 tx_id TEXT PRIMARY KEY
             )
@@ -109,6 +103,13 @@ async def init_db():
             )
         """)
 
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS former_members (
+                user_id INTEGER PRIMARY KEY,
+                left_at INTEGER
+            )
+        """)
+
         default_payout_day = os.getenv("PAYOUT_DAY", "15")
         await db.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('payout_day', ?)",
@@ -119,9 +120,6 @@ async def init_db():
         )
         await db.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('last_obshak_reset_ym', '')"
-        )
-        await db.execute(
-            "INSERT OR IGNORE INTO settings (key, value) VALUES ('obshak_reset_at', '0')"
         )
         await db.commit()
 
@@ -179,8 +177,6 @@ async def complete_latest_request(user_id: int, req_type: str) -> str | None:
             await db.commit()
             return req_id
         return None
-
-
 # --- История операций и статистика общака ---
 
 async def log_transaction(user_id: int, tx_type: str, amount: float, description: str):
@@ -241,7 +237,9 @@ async def get_obshak_stats() -> dict:
 async def reset_obshak_balance():
     """Фиксирует время сброса баланса общака для нового расчетного периода."""
     await set_setting("obshak_reset_at", str(int(time.time())))
-# --- Пользователи, общак, бывшие участники и рефералы ---
+
+
+# --- Пользователи, бывшие участники, общак и рефералы ---
 
 async def mark_as_former_member(user_id: int):
     async with aiosqlite.connect(DB_NAME) as db:
@@ -334,8 +332,6 @@ async def get_referrals_count(referrer_id: int) -> int:
         )
         row = await cursor.fetchone()
         return row[0] if row else 0
-
-
 async def add_or_update_user(user_id: int, **kwargs):
     async with aiosqlite.connect(DB_NAME) as db:
         cursor = await db.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
@@ -348,7 +344,6 @@ async def add_or_update_user(user_id: int, **kwargs):
 
 
 async def reset_user(user_id: int):
-    """Удаляет данные профиля и помечает пользователя как уже бывавшего в клубе."""
     await mark_as_former_member(user_id)
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
