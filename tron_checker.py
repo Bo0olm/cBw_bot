@@ -53,12 +53,13 @@ async def fetch_trc20_transfers(wallet: str, api_key: str | None) -> list[dict]:
 
 
 async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user_id: int | None = None) -> bool:
-    """Проверяет входящие транзакции USDT TRC-20."""
+    """Проверяет входящие транзакции USDT TRC-20 с подробным логированием."""
     from handlers.routes import BotStates
 
-    wallet = os.getenv("OBSHAK_WALLET")
-    api_key = os.getenv("TRONGRID_API_KEY")
+    wallet = (os.getenv("OBSHAK_WALLET") or "").strip()
+    api_key = (os.getenv("TRONGRID_API_KEY") or "").strip()
     if not wallet:
+        logging.warning("[TRON] Переменная OBSHAK_WALLET не задана в настройках!")
         return False
 
     transfers = await fetch_trc20_transfers(wallet, api_key)
@@ -71,20 +72,23 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
         if not tx_id or await is_tx_used(tx_id):
             continue
 
-        if tx.get("to") != wallet:
+        to_address = (tx.get("to") or "").strip()
+        if to_address != wallet:
             continue
 
         raw_value = int(tx.get("value", 0))
         amount = round(raw_value / 1_000_000, 2)
-        from_address = tx.get("from", "")
+        from_address = (tx.get("from") or "").strip()
         tx_timestamp_sec = int(tx.get("block_timestamp", 0)) // 1000
+
+        logging.info(f"[TRON NEW TX] id={tx_id[:10]}... | сумма={amount} USDT | от={from_address} | ts={tx_timestamp_sec}")
 
         matched = False
 
         # 1. Проверка оплаты за вход -> засчитывается в общак и рассчитывается % доли
         for user in pending_users:
             expected_price = round(user["custom_price"], 2)
-            if amount == expected_price and tx_timestamp_sec >= (user["payment_created_at"] - 60):
+            if abs(amount - expected_price) <= 0.01 and tx_timestamp_sec >= (user["payment_created_at"] - 600):
                 await mark_tx_used(tx_id)
                 share_pct = calc_share_percent(amount)
                 await add_or_update_user(user["user_id"], payment_status="paid", share_percent=share_pct)
@@ -93,6 +97,8 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
                 req_id = await complete_latest_request(user["user_id"], "entry")
                 req_tag = f" (#{req_id})" if req_id else ""
                 await log_transaction(user["user_id"], "entry", amount, f"Оплата входа (доля {share_pct}%){req_tag}")
+
+                logging.info(f"[TRON MATCH ENTRY] Зачислен вход {amount} USDT (доля {share_pct}%) для user_id={user['user_id']}")
 
                 if target_user_id == user["user_id"]:
                     found_for_target = True
@@ -155,6 +161,8 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
             req_tag = f" (#{req_id})" if req_id else ""
             await log_transaction(sender_user["user_id"], "obshak", amount, f"Пополнение общака (кошелек){req_tag}")
 
+            logging.info(f"[TRON MATCH WALLET] Зачислено в общак {amount} USDT с кошелька для user_id={sender_user['user_id']}")
+
             if target_user_id == sender_user["user_id"]:
                 found_for_target = True
 
@@ -175,7 +183,7 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
         for m in active_members:
             u_price = m["obshak_unique_price"]
             created_at = m["obshak_price_created_at"] or 0
-            if u_price and round(u_price, 2) == amount and tx_timestamp_sec >= (created_at - 60):
+            if u_price and abs(round(u_price, 2) - amount) <= 0.01 and tx_timestamp_sec >= (created_at - 600):
                 await mark_tx_used(tx_id)
                 await add_obshak_contribution(m["user_id"], amount)
 
@@ -193,6 +201,8 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
                 req_tag = f" (#{req_id})" if req_id else ""
                 await log_transaction(m["user_id"], "obshak", amount, f"Пополнение общака (биржа){req_tag}")
 
+                logging.info(f"[TRON MATCH EXCHANGE] Зачислено в общак {amount} USDT (биржа) для user_id={m['user_id']}")
+
                 if target_user_id == m["user_id"]:
                     found_for_target = True
 
@@ -207,9 +217,15 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
                     )
                 except Exception:
                     pass
+                matched = True
                 break
 
+        if not matched:
+            logging.info(f"[TRON UNMATCHED] Транзакция {amount} USDT (от {from_address}) не совпала ни с одной активной заявкой (pending={len(pending_users)}).")
+
     return found_for_target
+
+
 async def check_obshak_deadlines(bot: Bot):
     """Проверяет дедлайн взноса 20$, рассылает напоминания и предлагает выбор после дедлайна."""
     from handlers.routes import is_admin

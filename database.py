@@ -381,7 +381,7 @@ async def get_all_members():
 
 
 async def get_pending_payments():
-    cutoff = int(time.time()) - 7200
+    cutoff = int(time.time()) - 43200
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
