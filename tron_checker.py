@@ -80,6 +80,9 @@ async def process_incoming_transfers(bot: Bot, storage: BaseStorage, target_user
         amount = round(raw_value / 1_000_000, 2)
         from_address = (tx.get("from") or "").strip()
         tx_timestamp_sec = int(tx.get("block_timestamp", 0)) // 1000
+        # Игнорируем старые транзакции старше 24 часов, чтобы не засорять логи
+        if tx_timestamp_sec < (int(datetime.datetime.now().timestamp()) - 86400):
+            continue
 
         logging.info(f"[TRON NEW TX] id={tx_id[:10]}... | сумма={amount} USDT | от={from_address} | ts={tx_timestamp_sec}")
 
