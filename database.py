@@ -197,7 +197,7 @@ async def get_user_transactions(user_id: int, limit: int = 10):
 
 
 async def get_obshak_stats() -> dict:
-    """Возвращает статистику пополнений общака с момента последнего сброса."""
+    """Возвращает статистику пополнений и профита общака с момента последнего сброса."""
     reset_ts = int(await get_setting("obshak_reset_at", "0"))
 
     async with aiosqlite.connect(DB_NAME) as db:
@@ -214,23 +214,29 @@ async def get_obshak_stats() -> dict:
         obshak_sum = (await cursor.fetchone())[0]
 
         cursor = await db.execute(
+            "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE tx_type = 'cycle_profit' AND created_at > ?",
+            (reset_ts,)
+        )
+        profit_sum = (await cursor.fetchone())[0]
+
+        cursor = await db.execute(
             "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE tx_type = 'ref_bonus' AND created_at > ?",
             (reset_ts,)
         )
         ref_sum = (await cursor.fetchone())[0]
 
-        total_gross = round(entry_sum + obshak_sum, 2)
+        total_gross = round(entry_sum + obshak_sum + profit_sum, 2)
         total_net = round(total_gross - ref_sum, 2)
 
         return {
             "entry_sum": round(entry_sum, 2),
             "obshak_sum": round(obshak_sum, 2),
+            "profit_sum": round(profit_sum, 2),
             "ref_sum": round(ref_sum, 2),
             "total_gross": total_gross,
             "total_net": total_net,
             "reset_ts": reset_ts
         }
-
 
 async def reset_obshak_balance():
     """Фиксирует время сброса баланса общака для нового расчетного периода."""

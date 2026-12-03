@@ -59,6 +59,8 @@ class BotStates(StatesGroup):
     admin_manual_obshak_amount = State()
     admin_search_request = State()
     admin_transfer_fee = State()
+    admin_cycle_profit = State()
+
 
 
 def get_admin_ids() -> list[int]:
@@ -76,13 +78,36 @@ async def has_club_access(user_id: int) -> bool:
         return False
     return bool(user["is_member"] == 1 and user["payment_status"] == "paid")
 
+async def get_club_rules_text() -> str:
+    deadline_day = await get_obshak_deadline_day()
+    payout_day = await get_payout_day()
+    return (
+        f"📜 <b>ПРАВИЛА И УСЛОВИЯ КЛУБА</b>\n\n"
+        f"<b>1. Вход и расчёт твоей доли</b>\n"
+        f"• Полноценная доля (<b>100%</b>) равна взносу <b>20 USDT</b> в месяц.\n"
+        f"• При <b>первом входе</b> можно внести от <b>1 до 20 USDT</b> — бот автоматически закрепит пропорциональный процент доли.\n"
+        f"• При выходе и повторном возвращении льготный вход отключается — вернуться можно только на полную долю <b>20 USDT (100%)</b>.\n\n"
+        f"<b>2. Ежемесячный взнос и дедлайн</b>\n"
+        f"• Каждый месяц до <b>{deadline_day}-го числа</b> необходимо подтвердить долю пополнением общака.\n"
+        f"• После дедлайна счётчики обнуляются. Если внесено меньше 20 USDT, бот предложит остаться на новый цикл или выйти с аннулированием профиля.\n\n"
+        f"<b>3. Формирование и деление банка</b>\n"
+        f"• Банк складывается из взносов участников и профита цикла (за вычетом реф. начислений 12% и сетевой комиссии Trust Wallet за переводы).\n"
+        f"• В день выплат весь чистый банк делится между участниками пропорционально их долям.\n\n"
+        f"<b>4. Выплаты</b>\n"
+        f"• Заявка на вывод доли подаётся в профиле <b>{payout_day}-го числа</b> (нужен привязанный кошелёк <b>USDT TRC-20</b>).\n"
+        f"• Реферальные бонусы (<b>12%</b>) можно выводить в любой день.\n\n"
+        f"<b>5. Честные риски и порядок</b>\n"
+        f"• Мы работаем общим банком: прибыль и риски общие, фиксированных «гарантий» нет.\n"
+        f"• Запрещены мультиаккаунты (ввод своего реф. кода), спам и оскорбления — за нарушение профиль аннулируется без возврата взноса."
+    )
+
+
 async def build_profile_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
-    """Формирует актуальный текст и клавиатуру для панели /profile."""
+    """Формирует актуальный текст и клавиатуру для панели /profile (без никнейма)."""
     ref_code = await generate_unique_ref_code(user_id)
     user = await get_user(user_id)
     deadline_day = await get_obshak_deadline_day()
 
-    nickname = user["nickname"] or "Не задан"
     wallet = user["wallet_address"] or "Не привязан"
     ref_balance = user["ref_balance"] or 0.0
     monthly_paid = user["monthly_obshak_paid"] or 0.0
@@ -94,7 +119,7 @@ async def build_profile_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💳 Пополнить общак", callback_data="prof_obshak")],
         [
-            InlineKeyboardButton(text="✏️ Никнейм", callback_data="prof_nick"),
+            InlineKeyboardButton(text="📊 Общий банк клуба", callback_data="prof_bank"),
             InlineKeyboardButton(text="👛 Кошелек", callback_data="prof_wallet")
         ],
         [
@@ -106,12 +131,14 @@ async def build_profile_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
             InlineKeyboardButton(text="🎰 Казики", callback_data="prof_kaziki"),
             InlineKeyboardButton(text="📚 Гайд по кошельку", callback_data="prof_guide")
         ],
-        [InlineKeyboardButton(text="🆘 Помощь / Админ", callback_data="prof_support")]
+        [
+            InlineKeyboardButton(text="📜 Правила клуба", callback_data="prof_rules"),
+            InlineKeyboardButton(text="🆘 Помощь / Админ", callback_data="prof_support")
+        ]
     ])
 
     text = (
         f"<b>Твой профиль:</b>\n"
-        f"Никнейм (Тег): <b>{nickname}</b>\n"
         f"Кошелек (USDT TRC-20): <code>{wallet}</code>\n"
         f"📊 Твоя доля от общака: <b>{share_pct}%</b>\n\n"
         f"<b>Общак (полная доля 20$ до {deadline_day}-го числа):</b>\n"
@@ -122,6 +149,7 @@ async def build_profile_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
         f"Реферальный баланс: <b>{ref_balance} USDT</b>"
     )
     return text, kb
+
 # --- АДМИН-КОМАНДЫ ---
 
 @router.message(F.chat.type == ChatType.PRIVATE, Command("admin"))
@@ -142,7 +170,10 @@ async def cmd_admin(message: Message, state: FSMContext):
             InlineKeyboardButton(text="💰 Баланс общака", callback_data="adm_obshak_balance"),
             InlineKeyboardButton(text="🧮 Рассчитать доли", callback_data="adm_calc_shares")
         ],
-        [InlineKeyboardButton(text="🔄 Сбросить баланс общака (после выплаты долей)", callback_data="adm_reset_obshak")],
+        [
+            InlineKeyboardButton(text="📈 Внести профит цикла", callback_data="adm_add_profit"),
+            InlineKeyboardButton(text="🔄 Сбросить баланс", callback_data="adm_reset_obshak")
+        ],
         [InlineKeyboardButton(text="📢 Сделать рассылку", callback_data="adm_broadcast")],
         [InlineKeyboardButton(text="🔎 Найти заявку по ID", callback_data="adm_find_req")],
         [InlineKeyboardButton(text=f"📅 День выплаты доли ({current_payout_day}-е число)", callback_data="adm_payout_day")],
@@ -150,6 +181,7 @@ async def cmd_admin(message: Message, state: FSMContext):
         [InlineKeyboardButton(text=f"⛽️ Комиссия Trust Wallet ({current_fee}$ / перевод)", callback_data="adm_transfer_fee")],
         [InlineKeyboardButton(text="📋 Участники, кошельки и взносы", callback_data="adm_wallets_list")]
     ])
+
 
     await message.answer(
         f"<b>Админ-панель</b>\n"
@@ -415,7 +447,22 @@ async def issue_entry_invoice(message_or_cb, user_id: int, base_amount: float, i
 
 
 @router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "club_yes")
-async def cb_club_yes(callback: CallbackQuery, state: FSMContext):
+async def cb_club_yes(callback: CallbackQuery):
+    rules_text = await get_club_rules_text()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Ознакомлен и согласен", callback_data="rules_agreed")],
+        [InlineKeyboardButton(text="❌ Не согласен", callback_data="club_no")]
+    ])
+    await callback.message.edit_text(
+        f"Хорошо, когда человек знает зачем пришел)\n\n"
+        f"Перед входом ознакомься с правилами клуба:\n\n{rules_text}",
+        reply_markup=kb
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "rules_agreed")
+async def cb_rules_agreed(callback: CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
 
     if await is_former_member(user_id):
@@ -425,13 +472,14 @@ async def cb_club_yes(callback: CallbackQuery, state: FSMContext):
 
     await state.set_state(BotStates.waiting_entry_amount)
     await callback.message.edit_text(
-        "Хорошо, когда человек знает зачем пришел)\n\n"
+        "Отлично, правила приняты 🤝\n\n"
         "Поскольку ты заходишь впервые, можешь выбрать сумму входа от <b>1</b> до <b>20 USDT</b>:\n"
         "• Полный вход <b>20 USDT</b> = <b>100%</b> доли от общака.\n"
-        "• Меньшая сумма (например, <b>2 USDT</b>) = пропорциональный % доли (<b>10%</b>).\n\n"
+        "• Меньшая сумма (например, <b>4 USDT</b>) = пропорциональный % доли (<b>20%</b>).\n\n"
         "Введи сумму в USDT (от <b>1</b> до <b>20</b>):"
     )
     await callback.answer()
+
 
 
 @router.message(F.chat.type == ChatType.PRIVATE, BotStates.waiting_entry_amount)
@@ -714,39 +762,61 @@ async def msg_obshak_exchange_amount(message: Message, state: FSMContext):
     )
 
 
-@router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "prof_history")
-async def cb_prof_history(callback: CallbackQuery):
+@router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "prof_bank")
+async def cb_prof_bank(callback: CallbackQuery):
     if not await has_club_access(callback.from_user.id):
         await callback.answer("Нет доступа!", show_alert=True)
         return
 
-    txs = await get_user_transactions(callback.from_user.id, limit=10)
+    stats = await get_obshak_stats()
+    members = await get_all_members()
+    members_count = len(members)
+    fee_per_tx = await get_transfer_fee()
+    user = await get_user(callback.from_user.id)
+    my_pct = user["share_percent"] if user and user["share_percent"] is not None else 100.0
+
+    total_weight = sum(((m["share_percent"] if m["share_percent"] is not None else 100.0) / 100.0) for m in members)
+    total_fees = round(members_count * fee_per_tx, 2)
+    distributable = max(0.0, round(stats["total_net"] - total_fees, 2))
+
+    my_est_payout = 0.0
+    if total_weight > 0 and distributable > 0:
+        my_est_payout = round(distributable * ((my_pct / 100.0) / total_weight), 2)
+
+    wallet = (os.getenv("OBSHAK_WALLET") or "").strip()
     kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔍 Проверить кошелёк на TronScan", url=f"https://tronscan.org{wallet}")],
         [InlineKeyboardButton(text="⬅️ В профиль", callback_data="back_to_profile")]
     ])
 
-    if not txs:
-        await callback.message.edit_text("📜 <b>История операций пока пуста.</b>", reply_markup=kb)
-        await callback.answer()
+    await callback.message.edit_text(
+        f"📊 <b>Открытый банк клуба (текущий цикл):</b>\n\n"
+        f"👥 Активных участников: <b>{members_count} чел.</b>\n"
+        f"🎟 Взносы участников: <b>{round(stats['entry_sum'] + stats['obshak_sum'], 2)} USDT</b>\n"
+        f"📈 Заработанный профит цикла: <b>+{stats['profit_sum']} USDT</b>\n"
+        f"💵 Чистый банк (за вычетом реф. 12%): <b>{stats['total_net']} USDT</b>\n"
+        f"💰 К распределению (за вычетом комиссии сети): <b>{distributable} USDT</b>\n\n"
+        f"👤 <b>Твой прогноз:</b>\n"
+        f"Твоя доля: <b>{my_pct}%</b> → ориентировочно <b>~{my_est_payout} USDT</b>\n\n"
+        f"Кошелёк общака: <code>{wallet}</code>",
+        reply_markup=kb
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "prof_rules")
+async def cb_prof_rules(callback: CallbackQuery):
+    if not await has_club_access(callback.from_user.id):
+        await callback.answer("Нет доступа!", show_alert=True)
         return
 
-    icons = {
-        "entry": "🎟",
-        "obshak": "💳",
-        "ref_bonus": "💰",
-        "ref_withdraw": "📤",
-        "share_claim": "💸"
-    }
-
-    lines = ["📜 <b>Последние 10 операций:</b>\n"]
-    for t in txs:
-        dt = datetime.datetime.fromtimestamp(t["created_at"]).strftime("%d.%m.%Y %H:%M")
-        icon = icons.get(t["tx_type"], "•")
-        amount_str = f"<b>{t['amount']} USDT</b> — " if t["amount"] > 0 else ""
-        lines.append(f"{icon} <code>{dt}</code> | {amount_str}{t['description']}")
-
-    await callback.message.edit_text("\n".join(lines), reply_markup=kb)
+    rules_text = await get_club_rules_text()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ В профиль", callback_data="back_to_profile")]
+    ])
+    await callback.message.edit_text(rules_text, reply_markup=kb)
     await callback.answer()
+
 # --- Двусторонний диалог с администрацией ---
 
 def get_user_dialog_kb() -> InlineKeyboardMarkup:
@@ -1345,21 +1415,67 @@ async def cb_adm_obshak_balance(callback: CallbackQuery):
 
     stats = await get_obshak_stats()
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🧮 Рассчитать доли", callback_data="adm_calc_shares")]
+        [InlineKeyboardButton(text="🧮 Рассчитать доли", callback_data="adm_calc_shares")],
+        [InlineKeyboardButton(text="📈 Внести профит цикла", callback_data="adm_add_profit")]
     ])
 
     await callback.message.answer(
         f"💰 <b>Баланс общака (текущий расчетный период):</b>\n\n"
         f"🎟 Оплаты входов: <b>{stats['entry_sum']} USDT</b>\n"
         f"💳 Пополнения общака: <b>{stats['obshak_sum']} USDT</b>\n"
+        f"📈 Заработанный профит цикла: <b>+{stats['profit_sum']} USDT</b>\n"
         f"────────────────────\n"
-        f"📊 Общая сумма пополнений: <b>{stats['total_gross']} USDT</b>\n"
+        f"📊 Общая сумма банка: <b>{stats['total_gross']} USDT</b>\n"
         f"🤝 Начислено реф. бонусов (12%): <b>-{stats['ref_sum']} USDT</b>\n"
         f"💵 Чистый остаток в общаке: <b>{stats['total_net']} USDT</b>",
         reply_markup=kb
     )
     await callback.answer()
 
+
+@router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "adm_add_profit")
+async def cb_adm_add_profit(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+
+    await state.set_state(BotStates.admin_cycle_profit)
+    await callback.message.answer(
+        "📈 <b>Фиксация профита цикла</b>\n\n"
+        "Введи сумму чистой прибыли в <b>USDT</b>, заработанной сверх взносов участников (например, <code>150</code> или <code>42.5</code>):\n"
+        "<i>(Эта сумма прибавится к общему банку при расчёте долей и отобразится у участников в разделе «📊 Общий банк клуба». Для отмены напиши /admin)</i>"
+    )
+    await callback.answer()
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, BotStates.admin_cycle_profit)
+async def msg_adm_cycle_profit(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+
+    if not message.text:
+        await message.answer("Введи сумму прибыли числом (например, 150):")
+        return
+
+    raw = message.text.strip().replace(",", ".").replace("$", "").strip()
+    try:
+        profit = round(float(raw), 2)
+    except ValueError:
+        await message.answer("Не понял сумму. Введи число больше 0 (например, 120.5):")
+        return
+
+    if not (0.01 <= profit <= 10_000_000):
+        await message.answer("Сумма должна быть от 0.01 до 10 000 000 USDT. Попробуй снова:")
+        return
+
+    await log_transaction(message.from_user.id, "cycle_profit", profit, "Профит цикла (добавлено админом)")
+    await state.clear()
+
+    stats = await get_obshak_stats()
+    await message.answer(
+        f"✅ <b>Профит +{profit} USDT добавлен в общий банк цикла!</b>\n"
+        f"Всего профита за цикл: <b>+{stats['profit_sum']} USDT</b>\n"
+        f"Новый чистый банк общака: <b>{stats['total_net']} USDT</b>."
+    )
 
 @router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "adm_transfer_fee")
 async def cb_adm_transfer_fee(callback: CallbackQuery, state: FSMContext):
