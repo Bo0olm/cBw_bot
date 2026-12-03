@@ -282,12 +282,13 @@ async def check_obshak_deadlines(bot: Bot):
                             f"⏳ <b>Дедлайн общака ({deadline_day}-е число) прошел!</b>\n"
                             f"Ты внес <b>{paid} / {MIN_MONTHLY_OBSHAK} USDT</b> (твоя доля на ближайшую выплату: <b>{current_pct}%</b>).\n\n"
                             f"Хочешь остаться в клубе на следующий месяц?\n"
-                            f"<i>(Если нажмешь «Нет» — бот исключит тебя из группы и удалит профиль без права повторного льготного входа).</i>"
+                            f"<i>(Если нажмешь «Нет» — бот аннулирует твой профиль без права повторного льготного входа).</i>"
                         ),
                         reply_markup=kb
                     )
                 except Exception:
                     pass
+
 
         await reset_all_monthly_obshak()
         await set_setting("last_obshak_reset_ym", cycle_key)

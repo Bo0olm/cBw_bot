@@ -76,26 +76,6 @@ async def has_club_access(user_id: int) -> bool:
         return False
     return bool(user["is_member"] == 1 and user["payment_status"] == "paid")
 
-
-async def set_group_member_tag(bot: Bot, user_id: int, tag: str) -> tuple[bool, str]:
-    group_id = int(os.getenv("GROUP_ID"))
-    try:
-        await bot.promote_chat_member(
-            chat_id=group_id,
-            user_id=user_id,
-            can_manage_chat=True,
-            can_invite_users=False
-        )
-        await bot.set_chat_administrator_custom_title(
-            chat_id=group_id,
-            user_id=user_id,
-            custom_title=tag
-        )
-        return True, "OK"
-    except TelegramBadRequest as e:
-        return False, e.message
-
-
 async def build_profile_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     """Формирует актуальный текст и клавиатуру для панели /profile."""
     ref_code = await generate_unique_ref_code(user_id)
@@ -184,34 +164,6 @@ async def cmd_admin(message: Message, state: FSMContext):
 
 # --- Событие вступления нового участника в закрытую группу ---
 
-@router.chat_member(ChatMemberUpdatedFilter(IS_NOT_MEMBER >> IS_MEMBER))
-async def on_user_join_group(event: ChatMemberUpdated, bot: Bot):
-    target_group_id = int(os.getenv("GROUP_ID"))
-    if event.chat.id != target_group_id:
-        return
-
-    new_member = event.new_chat_member
-    if new_member.user.is_bot:
-        return
-
-    if new_member.status in (ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR):
-        return
-
-    user_id = new_member.user.id
-    if is_admin(user_id):
-        return
-
-    user = await get_user(user_id)
-    if not user or user["is_member"] != 1 or user["payment_status"] != "paid":
-        try:
-            await bot.ban_chat_member(chat_id=target_group_id, user_id=user_id)
-            await bot.unban_chat_member(chat_id=target_group_id, user_id=user_id)
-        except TelegramBadRequest as e:
-            print(f"Не удалось кикнуть зайца {user_id}: {e.message}")
-        return
-
-    if user["nickname"]:
-        await set_group_member_tag(bot, user_id, user["nickname"])
 
 
 # --- Сценарий 1: /start и гайд по криптокошельку ---
@@ -524,7 +476,7 @@ async def cb_check_payment_now(callback: CallbackQuery, bot: Bot, state: FSMCont
 
 
 @router.message(F.chat.type == ChatType.PRIVATE, BotStates.waiting_nickname)
-async def msg_set_nickname(message: Message, state: FSMContext, bot: Bot):
+async def msg_set_nickname(message: Message, state: FSMContext):
     if not message.text:
         await message.answer("Без стикеров и картинок, брат! Введи обычный текст до 16 символов.")
         return
@@ -536,29 +488,16 @@ async def msg_set_nickname(message: Message, state: FSMContext, bot: Bot):
 
     await add_or_update_user(message.from_user.id, nickname=nickname, is_member=1)
     personal_ref_code = await generate_unique_ref_code(message.from_user.id)
-    await set_group_member_tag(bot, message.from_user.id, nickname)
     await state.clear()
 
     deadline_day = await get_obshak_deadline_day()
-    group_id = int(os.getenv("GROUP_ID"))
-    try:
-        invite = await bot.create_chat_invite_link(
-            chat_id=group_id,
-            member_limit=1,
-            name=f"{nickname} ({message.from_user.id})"
-        )
-        invite_link = invite.invite_link
-    except TelegramBadRequest as e:
-        print(f"Ошибка создания одноразовой ссылки: {e.message}")
-        invite_link = os.getenv("GROUP_INVITE_LINK", "https://t.me")
 
     await message.answer(
-        f'Поздравляю, все четко) Добро <a href="{invite_link}">пожаловать</a>\n'
-        f'<i>(Ссылка одноразовая — действует только для тебя)</i>\n\n'
-        f'⚠️ <b>Правило семьи:</b> каждый месяц до <b>{deadline_day}-го числа</b> необходимо пополнять общак (полная доля 100% = <b>20 USDT</b>; оплата за вход уже засчитана за этот месяц!).\n\n'
-        f'🎟 Твой личный реферальный код: <code>{personal_ref_code}</code>\n'
-        f'Передай его проверенному человеку — с каждого, кто введет его при входе, тебе капает <b>12%</b> от стоимости входа!',
-        disable_web_page_preview=True
+        f"Поздравляю, все четко) Добро пожаловать в семью!\n\n"
+        f"⚠️ <b>Правило семьи:</b> каждый месяц до <b>{deadline_day}-го числа</b> необходимо пополнять общак "
+        f"(полная доля 100% = <b>20 USDT</b>; оплата за вход уже засчитана за этот месяц!).\n\n"
+        f"🎟 Твой личный реферальный код: <code>{personal_ref_code}</code>\n"
+        f"Передай его проверенному человеку — с каждого, кто введет его при входе, тебе капает <b>12%</b> от стоимости входа!"
     )
     await message.answer("Братиш, рады видеть тебя). Перейти в личный кабинет - /profile")
 
@@ -586,23 +525,16 @@ async def cb_stay_club_yes(callback: CallbackQuery):
 
 
 @router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "stay_club_no")
-async def cb_stay_club_no(callback: CallbackQuery, bot: Bot):
+async def cb_stay_club_no(callback: CallbackQuery):
     uid = callback.from_user.id
-    group_id = int(os.getenv("GROUP_ID"))
-
     await reset_user(uid)
 
-    try:
-        await bot.ban_chat_member(chat_id=group_id, user_id=uid)
-        await bot.unban_chat_member(chat_id=group_id, user_id=uid)
-    except TelegramBadRequest:
-        pass
-
     await callback.message.edit_text(
-        "❌ Ты вышел из клуба, исключен из закрытой группы, а все данные профиля аннулированы.\n"
+        "❌ Ты вышел из клуба, а все данные твоего профиля аннулированы.\n"
         "Если захочешь вернуться позже через /start — вход будет доступен только по полной стоимости <b>20 USDT (100%)</b>."
     )
     await callback.answer("Выход выполнен")
+
 # --- Сценарий 3: Команда /profile, общак и история ---
 
 @router.message(F.chat.type == ChatType.PRIVATE, Command("profile"))
@@ -1092,7 +1024,7 @@ async def cb_prof_nick(callback: CallbackQuery, state: FSMContext):
 
 
 @router.message(F.chat.type == ChatType.PRIVATE, BotStates.changing_nickname)
-async def msg_change_nick(message: Message, state: FSMContext, bot: Bot):
+async def msg_change_nick(message: Message, state: FSMContext):
     if not await has_club_access(message.from_user.id):
         await state.clear()
         return
@@ -1109,23 +1041,16 @@ async def msg_change_nick(message: Message, state: FSMContext, bot: Bot):
 
     new_nick = message.text.strip()
     await add_or_update_user(message.from_user.id, nickname=new_nick)
-    success, err = await set_group_member_tag(bot, message.from_user.id, new_nick)
     await state.clear()
 
     back_kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⬅️ В профиль", callback_data="back_to_profile")]
     ])
-    if success:
-        await message.answer(
-            f"Никнейм и тег в группе обновлены на: <b>{new_nick}</b>",
-            reply_markup=back_kb
-        )
-    else:
-        await message.answer(
-            f"Никнейм сохранен: <b>{new_nick}</b>\n"
-            f"(Тег в группе обновится при входе, если ты еще не в чате. Статус: <code>{err}</code>)",
-            reply_markup=back_kb
-        )
+    await message.answer(
+        f"Никнейм обновлен на: <b>{new_nick}</b>",
+        reply_markup=back_kb
+    )
+
 @router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "prof_wallet")
 async def cb_prof_wallet(callback: CallbackQuery, state: FSMContext):
     if not await has_club_access(callback.from_user.id):
