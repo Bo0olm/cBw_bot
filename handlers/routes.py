@@ -29,7 +29,8 @@ from database import (
     complete_latest_request, get_latest_pending_request,
     open_support_dialog, assign_admin_to_dialog,
     get_open_dialog_by_user, get_open_dialog_by_admin, close_support_dialog,
-    get_obshak_stats, reset_obshak_balance, is_former_member, reset_user
+    get_obshak_stats, reset_obshak_balance, is_former_member, reset_user,
+    get_transfer_fee, set_transfer_fee
 )
 from tron_checker import process_incoming_transfers
 
@@ -57,6 +58,7 @@ class BotStates(StatesGroup):
     admin_obshak_deadline = State()
     admin_manual_obshak_amount = State()
     admin_search_request = State()
+    admin_transfer_fee = State()
 
 
 def get_admin_ids() -> list[int]:
@@ -151,6 +153,7 @@ async def cmd_admin(message: Message, state: FSMContext):
     await state.clear()
     current_payout_day = await get_payout_day()
     current_deadline_day = await get_obshak_deadline_day()
+    current_fee = await get_transfer_fee()
     total_users_count = len(await get_all_user_ids())
     active_members_count = len(await get_all_members())
 
@@ -164,6 +167,7 @@ async def cmd_admin(message: Message, state: FSMContext):
         [InlineKeyboardButton(text="🔎 Найти заявку по ID", callback_data="adm_find_req")],
         [InlineKeyboardButton(text=f"📅 День выплаты доли ({current_payout_day}-е число)", callback_data="adm_payout_day")],
         [InlineKeyboardButton(text=f"⏳ Дедлайн общака 20$ (до {current_deadline_day}-го числа)", callback_data="adm_obshak_deadline")],
+        [InlineKeyboardButton(text=f"⛽️ Комиссия Trust Wallet ({current_fee}$ / перевод)", callback_data="adm_transfer_fee")],
         [InlineKeyboardButton(text="📋 Участники, кошельки и взносы", callback_data="adm_wallets_list")]
     ])
 
@@ -171,9 +175,11 @@ async def cmd_admin(message: Message, state: FSMContext):
         f"<b>Админ-панель</b>\n"
         f"Всего запустили бота: <b>{total_users_count}</b> | Активных участников клуба: <b>{active_members_count}</b>\n"
         f"День выплаты доли: <b>{current_payout_day}-е число</b>\n"
-        f"Пополнение общака (полная доля 20$): <b>до {current_deadline_day}-го числа</b>",
+        f"Пополнение общака (полная доля 20$): <b>до {current_deadline_day}-го числа</b>\n"
+        f"Комиссия Trust Wallet: <b>{current_fee} USDT</b> за перевод",
         reply_markup=kb
     )
+
 
 
 # --- Событие вступления нового участника в закрытую группу ---
@@ -1430,6 +1436,46 @@ async def cb_adm_obshak_balance(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "adm_transfer_fee")
+async def cb_adm_transfer_fee(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+
+    current_fee = await get_transfer_fee()
+    await state.set_state(BotStates.admin_transfer_fee)
+    await callback.message.answer(
+        f"⛽️ Текущая комиссия за 1 перевод (Trust Wallet TRC-20): <b>{current_fee} USDT</b>\n\n"
+        f"Введи новую сумму комиссии в <b>USDT</b> за один перевод (например, <code>3.5</code> если у всех есть USDT на балансе, "
+        f"или <code>7</code> если кошельки пустые; <code>0</code> — без вычета комиссии):"
+    )
+    await callback.answer()
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, BotStates.admin_transfer_fee)
+async def msg_adm_transfer_fee(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+
+    if not message.text:
+        await message.answer("Введи сумму числом (например, 3.5):")
+        return
+
+    raw = message.text.strip().replace(",", ".").replace("$", "").strip()
+    try:
+        fee = round(float(raw), 2)
+    except ValueError:
+        await message.answer("Не понял сумму. Введи число (например, 0, 1.5 или 3.5):")
+        return
+
+    if not (0 <= fee <= 100):
+        await message.answer("Комиссия должна быть от 0 до 100 USDT. Попробуй снова:")
+        return
+
+    await set_transfer_fee(fee)
+    await state.clear()
+    await message.answer(f"✅ Комиссия Trust Wallet за 1 перевод установлена: <b>{fee} USDT</b>.")
+
+
 @router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "adm_calc_shares")
 async def cb_adm_calc_shares(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
@@ -1444,12 +1490,37 @@ async def cb_adm_calc_shares(callback: CallbackQuery):
         await callback.answer()
         return
 
-    base_share = round(stats["total_net"] / members_count, 2)
+    total_weight = 0.0
+    for m in members:
+        pct = m["share_percent"] if m["share_percent"] is not None else 100.0
+        total_weight += (pct / 100.0)
+
+    if total_weight <= 0:
+        await callback.message.answer("❌ Сумма долей участников равна 0% — делить не на кого.")
+        await callback.answer()
+        return
+
+    fee_per_tx = await get_transfer_fee()
+    net_bank = stats["total_net"]
+    total_transfer_fees = round(members_count * fee_per_tx, 2)
+    distributable_bank = round(net_bank - total_transfer_fees, 2)
+
+    if distributable_bank <= 0:
+        await callback.message.answer(
+            f"❌ Банка (<b>{net_bank} USDT</b>) не хватает на покрытие комиссии Trust Wallet за {members_count} переводов (<b>{total_transfer_fees} USDT</b>)."
+        )
+        await callback.answer()
+        return
+
+    full_share_value = round(distributable_bank / total_weight, 2)
+
     lines = [
-        f"🧮 <b>Расчет долей:</b>\n",
-        f"👥 Участников в клубе: <b>{members_count} чел.</b>",
-        f"💵 Чистый банк общака: <b>{stats['total_net']} USDT</b>",
-        f"🔹 Базовая доля (100%): <b>{base_share} USDT</b>\n",
+        f"🧮 <b>Расчет долей (учет комиссии Trust Wallet):</b>\n",
+        f"👥 Участников в клубе: <b>{members_count} чел.</b> (сумма весов: <b>{round(total_weight, 2)}</b>)",
+        f"💵 Чистый банк общака: <b>{net_bank} USDT</b>",
+        f"⛽️ Комиссия Trust Wallet ({members_count} × {fee_per_tx}$): <b>-{total_transfer_fees} USDT</b>",
+        f"💰 Банк к распределению: <b>{distributable_bank} USDT</b>",
+        f"🔹 Полная доля (100%): <b>{full_share_value} USDT</b>\n",
         f"<b>К выплате по участникам:</b>"
     ]
 
@@ -1457,17 +1528,15 @@ async def cb_adm_calc_shares(callback: CallbackQuery):
     for i, m in enumerate(members, 1):
         nick = m["nickname"] or "Без никнейма"
         pct = m["share_percent"] if m["share_percent"] is not None else 100.0
-        payout = round(base_share * (pct / 100.0), 2)
+        payout = round(distributable_bank * ((pct / 100.0) / total_weight), 2)
         total_to_pay = round(total_to_pay + payout, 2)
         lines.append(f"{i}. <b>{nick}</b> ({pct}%) — <b>{payout} USDT</b>")
 
-    reserve = round(stats["total_net"] - total_to_pay, 2)
-    lines.append(f"\n📤 Итого к выплате: <b>{total_to_pay} USDT</b>")
-    lines.append(f"🏦 Останется в резерве общака: <b>{reserve} USDT</b>")
+    lines.append(f"\n📤 Итого к отправке участникам: <b>{total_to_pay} USDT</b>")
+    lines.append(f"⛽️ Остается на покупку TRX (комиссия): <b>{total_transfer_fees} USDT</b>")
 
     await callback.message.answer("\n".join(lines))
     await callback.answer()
-
 
 @router.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "adm_reset_obshak")
 async def cb_adm_reset_obshak(callback: CallbackQuery):

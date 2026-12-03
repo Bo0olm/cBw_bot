@@ -490,3 +490,10 @@ async def close_support_dialog(user_id: int):
         await db.execute("DELETE FROM support_dialogs WHERE user_id = ?", (user_id,))
         await db.commit()
         return row
+async def get_transfer_fee() -> float:
+    val = await get_setting("transfer_fee_usdt", "3.5")
+    return float(val)
+
+
+async def set_transfer_fee(fee: float):
+    await set_setting("transfer_fee_usdt", str(round(fee, 2)))
